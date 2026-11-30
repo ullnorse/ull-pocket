@@ -186,6 +186,8 @@ fn long_firmware_version_is_cut_to_fit() {
         },
         usb: true,
         wake_cause: WakeCause::BatteryAlert,
+        wakes: u32::MAX,
+        on_battery_ms: None,
         firmware: "0.10.100-rc.12+g1234567",
     });
     let mut frame = Frame::new();

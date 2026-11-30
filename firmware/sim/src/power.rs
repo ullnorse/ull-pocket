@@ -5,6 +5,8 @@
 //! and the time the app spends reading the sensors. Measure both on the first
 //! board; the boot time depends on the bootloader and the flash.
 
+use pocket_logic::Refresh;
+
 /// Battery capacity (README: 1200 mAh 103040 cell).
 pub const BATTERY_MAH: f64 = 1200.0;
 
@@ -104,6 +106,15 @@ impl WaitMode {
 pub const PANEL_UPDATE_MA: f64 = 1.5;
 /// Full update time: GDEY0154D67, 2 s typical at 25 °C.
 pub const FULL_UPDATE_S: f64 = 2.0;
+/// Partial update time: GDEY0154D67, 0.26 s typical at 25 °C.
+pub const PARTIAL_UPDATE_S: f64 = 0.26;
+
+pub fn update_s(refresh: Refresh) -> f64 {
+    match refresh {
+        Refresh::Full => FULL_UPDATE_S,
+        Refresh::Partial => PARTIAL_UPDATE_S,
+    }
+}
 
 /// ESTIMATE: deep-sleep wake to app start, CPU running.
 pub const BOOT_S: f64 = 0.15;
@@ -141,15 +152,15 @@ pub fn uah(ma: f64, s: f64) -> f64 {
 
 /// Charge in µAh for one panel update: the panel and the waiting ESP32-C6
 /// for the whole update (the app waits for BUSY).
-pub fn refresh_uah(wait: WaitMode) -> f64 {
-    uah(PANEL_UPDATE_MA + wait.esp_ma(), FULL_UPDATE_S)
+pub fn refresh_uah(wait: WaitMode, refresh: Refresh) -> f64 {
+    uah(PANEL_UPDATE_MA + wait.esp_ma(), update_s(refresh))
 }
 
 /// Charge in µAh for one typical look on battery: wake, read, draw the main
 /// screen, wait out the idle time, blank, sleep.
 pub fn per_view_uah(wait: WaitMode, idle_s: f64) -> f64 {
     uah(CPU_RUNNING_MA, BOOT_S + READ_S)
-        + 2.0 * refresh_uah(wait)
+        + 2.0 * refresh_uah(wait, Refresh::Full)
         + uah(wait.esp_ma() + others_ua() / 1000.0, idle_s)
 }
 

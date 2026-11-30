@@ -15,6 +15,7 @@
 
 pub mod config;
 mod pocket;
+mod refresh;
 mod saved;
 mod types;
 
@@ -22,6 +23,7 @@ mod types;
 mod tests;
 
 pub use pocket::Pocket;
+pub use refresh::{MAX_PARTIALS, Refresh, RefreshPlanner};
 pub use saved::SavedState;
 pub use types::{
     Battery, Button, Climate, Event, InfoView, MainView, Next, Output, Readings, TempStatus, View,

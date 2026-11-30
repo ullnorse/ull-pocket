@@ -171,6 +171,11 @@ pub struct InfoView {
     pub temp_status: TempStatus,
     pub usb: bool,
     pub wake_cause: WakeCause,
+    /// Wakes since power-on, this one included.
+    pub wakes: u32,
+    /// Time on battery since USB was unplugged. `None` on USB, or when the
+    /// unplug was before the last power-on.
+    pub on_battery_ms: Option<u64>,
     pub firmware: &'static str,
 }
 

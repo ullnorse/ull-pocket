@@ -17,7 +17,7 @@ use power::{BATTERY_MAH, SLEEP_DRAINS, WaitMode};
 use device::{Device, Inputs, Power, describe, view_name};
 use eframe::egui;
 use pocket_logic::config::{COOL_DOWN_MS, IDLE_TIMEOUT_MS, LOW_BATTERY_MV};
-use pocket_logic::{Button, TempStatus};
+use pocket_logic::{Button, Refresh, TempStatus};
 use pocket_ui::{HEIGHT, WIDTH};
 
 /// Screen pixels per panel pixel.
@@ -126,10 +126,15 @@ impl Sim {
             self.texture_refresh = refreshes;
         }
         let [normal, inverse] = self.textures.clone().expect("made above");
-        let duration = power::FULL_UPDATE_S / f64::from(self.speed);
+        let refresh = self.device.last_refresh();
+        let duration = power::update_s(refresh) / f64::from(self.speed);
         let elapsed = self.refresh_started.elapsed().as_secs_f64();
         if elapsed >= duration {
             return (normal, false);
+        }
+        if refresh == Refresh::Partial {
+            // No flicker: the new image is simply there once BUSY drops.
+            return (normal, true);
         }
         let step = (elapsed / duration * 6.0) as u32;
         let image = if step.is_multiple_of(2) && step < 5 {

@@ -84,6 +84,12 @@ const fn info(
         temp_status,
         usb,
         wake_cause,
+        wakes: 1_234,
+        on_battery_ms: if usb {
+            None
+        } else {
+            Some(3 * 86_400_000 + 4 * 3_600_000)
+        },
         firmware: FIRMWARE,
     })
 }

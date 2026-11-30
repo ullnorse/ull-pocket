@@ -34,10 +34,12 @@ impl Pocket {
     /// Starts a wake. The first output always asks for a sensor read.
     pub fn wake(wake: Wake) -> (Self, Output) {
         let mut saved = wake.saved.checked(wake.now_ms);
+        saved.wakes = saved.wakes.saturating_add(1);
         if wake.cause == WakeCause::UsbPlugged && !wake.usb_present {
             // Plugged in and pulled out again before we got here: the board
             // may still have warmed up.
             saved.warm_until_ms = wake.now_ms + COOL_DOWN_MS;
+            saved.unplugged_at_ms = Some(wake.now_ms);
         }
         let mut pocket = Self {
             saved,
@@ -155,6 +157,7 @@ impl Pocket {
         self.usb = present;
         if !present {
             self.saved.warm_until_ms = now_ms + COOL_DOWN_MS;
+            self.saved.unplugged_at_ms = Some(now_ms);
         }
         // Plugging or unplugging is a deliberate action: show fresh values
         // (battery and the temperature marker change).
@@ -209,6 +212,12 @@ impl Pocket {
                 temp_status,
                 usb: self.usb,
                 wake_cause: self.wake_cause,
+                wakes: self.saved.wakes,
+                on_battery_ms: if self.usb {
+                    None
+                } else {
+                    self.saved.unplugged_at_ms.map(|t| now_ms.saturating_sub(t))
+                },
                 firmware: self.firmware,
             }),
         }

@@ -217,6 +217,8 @@ fn info_view_carries_device_details() {
             temp_status: TempStatus::Reliable,
             usb: false,
             wake_cause: WakeCause::Shake,
+            wakes: 1,
+            on_battery_ms: None,
             firmware: FW,
         })
     );
@@ -420,7 +422,13 @@ fn repeated_usb_state_is_ignored() {
     let out = pocket.handle(Event::UsbChanged(true), T0 + 1_000);
     assert!(!out.read_sensors);
     assert_eq!(out.show, None);
-    assert_eq!(pocket.saved_state(), SavedState::default());
+    assert_eq!(
+        pocket.saved_state(),
+        SavedState {
+            wakes: 1,
+            ..SavedState::default()
+        }
+    );
 }
 
 #[test]
@@ -443,6 +451,7 @@ fn cool_down_carries_over_deep_sleep_and_counts_down() {
     let unplugged = T0;
     let saved = SavedState {
         warm_until_ms: unplugged + COOL_DOWN_MS,
+        ..SavedState::default()
     };
     let cases = [
         (unplugged + 1, TempStatus::CoolingDown { minutes_left: 20 }),
@@ -478,6 +487,7 @@ fn cool_down_carries_over_deep_sleep_and_counts_down() {
 fn cool_down_ends_while_awake() {
     let saved = SavedState {
         warm_until_ms: T0 + 10_000,
+        ..SavedState::default()
     };
     let (mut pocket, _) = wake_with(WakeCause::ButtonOk, false, saved);
     let out = pocket.handle(Event::Readings(good_readings()), T0 + 10);
@@ -495,6 +505,7 @@ fn saved_cool_down_beyond_one_period_is_clamped_after_a_clock_restart() {
     // RTC memory survived but the clock restarted near zero.
     let saved = SavedState {
         warm_until_ms: 50 * COOL_DOWN_MS,
+        ..SavedState::default()
     };
     let (pocket, _) = Pocket::wake(Wake {
         cause: WakeCause::Reset,
@@ -510,6 +521,7 @@ fn saved_cool_down_beyond_one_period_is_clamped_after_a_clock_restart() {
 fn usb_present_overrides_cool_down() {
     let saved = SavedState {
         warm_until_ms: T0 + 60_000,
+        ..SavedState::default()
     };
     let (mut pocket, _) = wake_with(WakeCause::UsbPlugged, true, saved);
     let out = pocket.handle(Event::Readings(good_readings()), T0);
@@ -617,8 +629,16 @@ fn one_failed_sensor_keeps_the_others() {
 #[test]
 fn saved_state_round_trips_through_bytes() {
     for warm_until_ms in [0, 1, T0 + COOL_DOWN_MS, u64::MAX] {
-        let state = SavedState { warm_until_ms };
-        assert_eq!(SavedState::decode(&state.encode()), Some(state));
+        for unplugged_at_ms in [None, Some(0), Some(T0), Some(u64::MAX - 1)] {
+            for wakes in [0, 1, u32::MAX] {
+                let state = SavedState {
+                    warm_until_ms,
+                    unplugged_at_ms,
+                    wakes,
+                };
+                assert_eq!(SavedState::decode(&state.encode()), Some(state));
+            }
+        }
     }
 }
 
@@ -629,6 +649,7 @@ fn saved_state_rejects_garbage() {
 
     let good = SavedState {
         warm_until_ms: 1234,
+        ..SavedState::default()
     }
     .encode();
     for index in 0..SavedState::ENCODED_LEN {
@@ -640,15 +661,87 @@ fn saved_state_rejects_garbage() {
 
 #[test]
 fn saved_state_is_small() {
-    assert_eq!(core::mem::size_of::<SavedState>(), 8);
-    assert_eq!(SavedState::ENCODED_LEN, 12);
+    assert_eq!(SavedState::ENCODED_LEN, 24);
 }
 
 #[test]
-fn wake_does_not_change_saved_state_by_itself() {
+fn wake_only_counts_itself_in_saved_state() {
     let saved = SavedState {
         warm_until_ms: T0 + 1_000,
+        unplugged_at_ms: Some(T0 - 5_000),
+        wakes: 41,
     };
     let (pocket, _) = wake_with(WakeCause::ButtonOk, false, saved);
-    assert_eq!(pocket.saved_state(), saved);
+    assert_eq!(pocket.saved_state(), SavedState { wakes: 42, ..saved });
+}
+
+#[test]
+fn info_shows_time_on_battery_since_unplug() {
+    let (mut pocket, _) = awake_showing_main(WakeCause::UsbPlugged, true);
+    pocket.handle(Event::UsbChanged(false), T0 + 1_000);
+    pocket.handle(Event::Readings(good_readings()), T0 + 1_050);
+    let out = pocket.handle(Event::Button(Button::Down), T0 + 61_000);
+    match shown(out) {
+        View::Info(info) => {
+            assert_eq!(info.on_battery_ms, Some(60_000));
+            assert_eq!(info.wakes, 1);
+        }
+        other => panic!("expected info, got {other:?}"),
+    }
+    let mut saved = pocket.saved_state();
+    assert_eq!(saved.unplugged_at_ms, Some(T0 + 1_000));
+    // A clock restart puts the unplug in the future: it is forgotten.
+    saved.unplugged_at_ms = Some(u64::MAX - 1);
+    let (pocket, _) = wake_with(WakeCause::ButtonOk, false, saved);
+    assert_eq!(pocket.saved_state().unplugged_at_ms, None);
+}
+
+#[test]
+fn info_hides_time_on_battery_while_on_usb() {
+    let saved = SavedState {
+        unplugged_at_ms: Some(T0 - 1_000),
+        ..SavedState::default()
+    };
+    let (mut pocket, _) = wake_with(WakeCause::UsbPlugged, true, saved);
+    pocket.handle(Event::Readings(good_readings()), T0 + 50);
+    let out = pocket.handle(Event::Button(Button::Down), T0 + 1_000);
+    match shown(out) {
+        View::Info(info) => assert_eq!(info.on_battery_ms, None),
+        other => panic!("expected info, got {other:?}"),
+    }
+}
+
+// ---- Refresh planner ----
+
+#[test]
+fn refresh_is_full_first_then_partial_with_a_full_every_sixth() {
+    let main = View::Main(MainView {
+        readings: good_readings(),
+        temp_status: TempStatus::Reliable,
+    });
+    let mut planner = RefreshPlanner::new();
+    let kinds: Vec<Refresh> = (0..8).map(|_| planner.plan(&main)).collect();
+    use Refresh::{Full, Partial};
+    assert_eq!(
+        kinds,
+        [
+            Full, Partial, Partial, Partial, Partial, Partial, Full, Partial
+        ]
+    );
+}
+
+#[test]
+fn blank_and_charge_me_are_always_full() {
+    let main = View::Main(MainView {
+        readings: good_readings(),
+        temp_status: TempStatus::Reliable,
+    });
+    let mut planner = RefreshPlanner::new();
+    planner.plan(&main);
+    assert_eq!(planner.plan(&View::Blank), Refresh::Full);
+    assert_eq!(
+        planner.plan(&View::ChargeMe { millivolts: 3_300 }),
+        Refresh::Full
+    );
+    assert_eq!(planner.plan(&main), Refresh::Partial);
 }

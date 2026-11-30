@@ -24,7 +24,8 @@ The constants are in `logic/src/config.rs`: idle timeout, cool-down, low-battery
   - `show`: draw this `View` (`Main`, `Info`, `ChargeMe`, `Blank`) and refresh the panel;
   - `next`: `Wait { until_ms }` (wait for a button/USB edge, or send `Timeout` at `until_ms`; `None` = no deadline) or `Sleep(WakeSources)`.
 - The logic never reads a clock and never loops: the app passes the RTC time (it keeps counting in deep sleep) and waits for interrupts or the deadline.
-- `SavedState` is the only thing carried across deep sleep: the time until which temperature/humidity are still warm from charging. 8 bytes in memory; stored as a 12-byte array (`encode`/`decode`, with magic, version and checksum) so garbage RTC memory after power-on is rejected and no `unsafe` is needed.
+- `SavedState` is the only thing carried across deep sleep: the time until which temperature/humidity are still warm from charging, the time USB was last unplugged, and the wake count since power-on. Stored as a 24-byte array (`encode`/`decode`, with magic, format version 2 and checksum) so garbage RTC memory after power-on is rejected and no `unsafe` is needed.
+- `RefreshPlanner` picks the panel update for each drawn view: full (2 s, flickers) for the first draw of a wake (the panel's deep sleep loses its RAM), for the blank and charge-me screens (they stay up through sleep) and after 5 partial updates in a row (panel datasheet); partial (0.26 s, no flicker) otherwise, so UP/DN and OK update without flicker. Make a new one at every wake.
 
 ## How the app will use it
 
@@ -77,7 +78,13 @@ So the firmware should wait in light sleep (or with the CPU clock gated) and not
 
 ## Renders
 
-`renders/*.png` are drawn at 3x: 600x600 pixels for the panel's true 200x200 (1.54", about 7 px per mm, so the PNG at 100 % is roughly 3x the real size). Samples are in `ui/src/samples.rs`: normal, charging, cooling down, failed sensors, low battery, and extreme values (-20.5 and -45.0 °C, 125.0 °C, 0 and 100 % RH, 300, 1100 and 1250 hPa).
+`renders/*.png` are drawn at 3x: 600x600 pixels for the panel's true 200x200 (1.54", about 7 px per mm, so the PNG at 100 % is roughly 3x the real size). Screens:
+
+- Main: temperature, then a band that is either a warning in white on black (T/RH unreliable from USB heat or cool-down, or the SHT40 failed) or how the air feels from the dew point (dry below 2 °C, comfortable below 13 °C, sticky below 18 °C, oppressive above: the upper bands follow the US National Weather Service). Rows: humidity, pressure, dew point. Footer: battery glyph and %, "USB" while plugged in, and page dots.
+- Device info: battery % and volts; power (USB charging or full, or time on battery since the last unplug); sensors; wakes since power-on; wake cause; firmware version; page dots.
+- Charge me and blank.
+
+Samples are in `ui/src/samples.rs`: normal, charging, cooling down, failed sensors, low battery, and extreme values (-20.5 and -45.0 °C, 125.0 °C, 0 and 100 % RH, 300, 1100 and 1250 hPa).
 
 The `Frame` bytes use the SSD1681 black/white RAM layout: rows top to bottom, MSB = leftmost pixel, 1 = white. Screen coordinates are as the user sees the panel; the driver handles the mounting rotation.
 

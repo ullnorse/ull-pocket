@@ -5,7 +5,7 @@ use core::fmt::Write;
 use embedded_graphics::Drawable;
 use embedded_graphics::pixelcolor::BinaryColor;
 use embedded_graphics::prelude::{DrawTarget, Point, Primitive, Size};
-use embedded_graphics::primitives::{PrimitiveStyle, Rectangle};
+use embedded_graphics::primitives::{Circle, PrimitiveStyle, Rectangle};
 use heapless::Vec;
 use pocket_logic::{Battery, InfoView, MainView, TempStatus, View, WakeCause};
 use u8g2_fonts::types::{FontColor, HorizontalAlignment, VerticalPosition};
@@ -24,22 +24,33 @@ pub(crate) const TEMP_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_
 /// "°C" next to the temperature.
 pub(crate) const UNIT_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_fub20_tf>();
 /// Values on the main screen rows.
-pub(crate) const VALUE_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_fub17_tr>();
+pub(crate) const VALUE_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_fub17_tf>();
 /// Row labels.
 pub(crate) const LABEL_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvR12_tr>();
 /// Values on the info screen and the status bar.
 pub(crate) const BOLD_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvB12_tr>();
 /// Title of the info screen and the lines under "Charge me".
 pub(crate) const TITLE_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvB14_tr>();
+/// Footer: battery percentage.
+pub(crate) const SMALL_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvR10_tr>();
 /// "Charge me".
 pub(crate) const BIG_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_fub25_tr>();
 
 // Main screen, top to bottom.
 const TEMP_TOP: i32 = MARGIN;
 const UNIT_GAP: i32 = 4;
-const STATUS_BAR: Rectangle = Rectangle::new(Point::new(0, 68), Size::new(WIDTH, 24));
-const MAIN_RULE_Y: i32 = 100;
-const MAIN_ROW_BASELINES: [i32; 3] = [132, 162, 192];
+const STATUS_BAR: Rectangle = Rectangle::new(Point::new(0, 66), Size::new(WIDTH, 22));
+const MAIN_RULE_Y: i32 = 94;
+const MAIN_ROW_BASELINES: [i32; 3] = [122, 148, 174];
+
+// Footer on both pages: battery glyph and percentage on the left, page dots
+// on the right.
+const FOOTER_BASELINE: i32 = 195;
+const GLYPH: Rectangle = Rectangle::new(Point::new(LEFT, 185), Size::new(22, 11));
+const GLYPH_NUB: Rectangle = Rectangle::new(Point::new(LEFT + 22, 188), Size::new(2, 5));
+const DOT: u32 = 7;
+const DOT_STEP: i32 = 12;
+const DOTS_TOP: i32 = 187;
 
 // Info screen.
 const INFO_TITLE_TOP: i32 = MARGIN;
@@ -150,16 +161,25 @@ where
         HorizontalAlignment::Right,
     )?;
 
-    if let Some(status) = status_text(view.temp_status) {
-        p.fill(STATUS_BAR)?;
-        BOLD_FONT.render_aligned(
-            status.as_str(),
-            STATUS_BAR.center(),
-            VerticalPosition::Center,
-            HorizontalAlignment::Center,
-            FontColor::Transparent(BinaryColor::Off),
-            p.target,
-        )?;
+    // The band under the temperature: a warning in white on black, or how
+    // the air feels.
+    let dew_point = readings
+        .climate
+        .and_then(|c| format::dew_point_tenths(c.temperature_millicelsius, c.humidity_hundredths));
+    match (status_text(view.temp_status), readings.climate) {
+        (Some(status), _) => p.band(status.as_str())?,
+        (None, None) => p.band("T/RH sensor failed")?,
+        (None, Some(_)) => {
+            if let Some(dew) = dew_point {
+                p.text(
+                    &LABEL_FONT,
+                    format::feel(dew),
+                    STATUS_BAR.center(),
+                    VerticalPosition::Center,
+                    HorizontalAlignment::Center,
+                )?;
+            }
+        }
     }
 
     p.rule(MAIN_RULE_Y)?;
@@ -168,15 +188,19 @@ where
         .climate
         .map(|c| format::humidity_percent(c.humidity_hundredths));
     let pressure = readings.pressure_pa.map(format::pressure_hpa);
-    let battery = readings.battery.map(|b| format::battery_percent(b.percent));
+    let dew_whole = dew_point.map(format::whole_degrees);
     let rows = [
         ("Humidity", format::with_unit(humidity, " %")),
         ("Pressure", format::with_unit(pressure, " hPa")),
-        ("Battery", format::with_unit(battery, " %")),
+        ("Dew point", format::with_unit(dew_whole, " °C")),
     ];
     for ((label, value), baseline) in rows.iter().zip(MAIN_ROW_BASELINES) {
         p.row(label, &VALUE_FONT, value, baseline)?;
     }
+
+    let usb = view.temp_status == TempStatus::Charging;
+    p.battery(readings.battery, usb)?;
+    p.page_dots(0)?;
     Ok(())
 }
 
@@ -194,12 +218,19 @@ where
     p.rule(INFO_RULE_Y)?;
 
     let readings = &view.readings;
-    let rows: [(&str, Text); 7] = [
+    let mut wakes = Text::new();
+    let _ = write!(wakes, "{}", view.wakes);
+    let rows: [(&str, Text); 6] = [
         ("Battery", battery_text(readings.battery)),
-        ("Charging", charging_text(view.usb, readings.battery)),
-        ("T/RH", temp_status_short(view.temp_status)),
-        ("SHT40", ok_text(readings.climate.is_some())),
-        ("BMP580", ok_text(readings.pressure_pa.is_some())),
+        (
+            "Power",
+            power_text(view.usb, readings.battery, view.on_battery_ms),
+        ),
+        (
+            "Sensors",
+            sensors_text(readings.climate.is_some(), readings.pressure_pa.is_some()),
+        ),
+        ("Wakes", wakes),
         (
             "Woke by",
             Text::try_from(wake_cause_text(view.wake_cause)).unwrap_or_default(),
@@ -211,6 +242,7 @@ where
         p.row(label, &BOLD_FONT, value, baseline)?;
         baseline += INFO_ROW_STEP;
     }
+    p.page_dots(1)?;
     Ok(())
 }
 
@@ -256,18 +288,6 @@ pub(crate) fn status_text(status: TempStatus) -> Option<Text> {
     Some(text)
 }
 
-fn temp_status_short(status: TempStatus) -> Text {
-    let mut text = Text::new();
-    let _ = match status {
-        TempStatus::Reliable => write!(text, "ok"),
-        TempStatus::Charging => write!(text, "USB heat"),
-        TempStatus::CoolingDown { minutes_left } => {
-            write!(text, "cooling {} min", minutes_left.min(MAX_MINUTES_SHOWN))
-        }
-    };
-    text
-}
-
 fn battery_text(battery: Option<Battery>) -> Text {
     let mut text = Text::new();
     let _ = match battery {
@@ -282,20 +302,28 @@ fn battery_text(battery: Option<Battery>) -> Text {
     text
 }
 
-/// The board has no charge-status GPIO, so "charging" means USB present and
-/// the gauge below 100 %.
-fn charging_text(usb: bool, battery: Option<Battery>) -> Text {
+/// Battery or USB. The board has no charge-status GPIO, so "charging" means
+/// USB present and the gauge below 100 %.
+fn power_text(usb: bool, battery: Option<Battery>, on_battery_ms: Option<u64>) -> Text {
+    let mut text = Text::new();
     let full = battery.is_some_and(|b| b.percent >= 100);
-    let text = match (usb, full) {
-        (false, _) => "no",
-        (true, false) => "yes",
-        (true, true) => "full",
+    let _ = match (usb, full, on_battery_ms) {
+        (true, false, _) => write!(text, "USB, charging"),
+        (true, true, _) => write!(text, "USB, full"),
+        (false, _, Some(ms)) => write!(text, "battery, {}", format::duration(ms)),
+        (false, _, None) => write!(text, "battery"),
     };
-    Text::try_from(text).unwrap_or_default()
+    text
 }
 
-fn ok_text(ok: bool) -> Text {
-    Text::try_from(if ok { "ok" } else { "failed" }).unwrap_or_default()
+fn sensors_text(climate_ok: bool, pressure_ok: bool) -> Text {
+    let text = match (climate_ok, pressure_ok) {
+        (true, true) => "all ok",
+        (false, true) => "SHT40 failed",
+        (true, false) => "BMP580 failed",
+        (false, false) => "both failed",
+    };
+    Text::try_from(text).unwrap_or_default()
 }
 
 fn wake_cause_text(cause: WakeCause) -> &'static str {
@@ -391,6 +419,87 @@ where
             .draw(self.target)
             .map_err(Error::Display)?;
         self.drawn.add(area);
+        Ok(())
+    }
+
+    /// The full-width black band under the temperature, with white text.
+    fn band(&mut self, text: &str) -> Result<(), Error<D::Error>> {
+        self.fill(STATUS_BAR)?;
+        BOLD_FONT.render_aligned(
+            text,
+            STATUS_BAR.center(),
+            VerticalPosition::Center,
+            HorizontalAlignment::Center,
+            FontColor::Transparent(BinaryColor::Off),
+            self.target,
+        )?;
+        Ok(())
+    }
+
+    /// Battery outline filled to the charge, then "78 %" (and "USB" while
+    /// plugged in). An empty outline and "--" when the gauge failed.
+    fn battery(&mut self, battery: Option<Battery>, usb: bool) -> Result<(), Error<D::Error>> {
+        GLYPH
+            .into_styled(PrimitiveStyle::with_stroke(BinaryColor::On, 1))
+            .draw(self.target)
+            .map_err(Error::Display)?;
+        GLYPH_NUB
+            .into_styled(PrimitiveStyle::with_fill(BinaryColor::On))
+            .draw(self.target)
+            .map_err(Error::Display)?;
+        // One box for the outline and its nub.
+        self.drawn.add(Rectangle::new(
+            GLYPH.top_left,
+            GLYPH.size + Size::new(GLYPH_NUB.size.width, 0),
+        ));
+        let inner_width = GLYPH.size.width - 4;
+        let percent = battery.map(|b| format::battery_percent(b.percent));
+        if let Some(percent) = percent {
+            let width = (inner_width * u32::from(percent) + 50) / 100;
+            if width > 0 {
+                let level = Rectangle::new(
+                    GLYPH.top_left + Point::new(2, 2),
+                    Size::new(width, GLYPH.size.height - 4),
+                );
+                level
+                    .into_styled(PrimitiveStyle::with_fill(BinaryColor::On))
+                    .draw(self.target)
+                    .map_err(Error::Display)?;
+            }
+        }
+        let mut text = format::with_unit(percent, " %");
+        if usb {
+            let _ = text.push_str("  USB");
+        }
+        self.text(
+            &SMALL_FONT,
+            text.as_str(),
+            Point::new(LEFT + 30, FOOTER_BASELINE),
+            VerticalPosition::Baseline,
+            HorizontalAlignment::Left,
+        )
+    }
+
+    /// Two dots at the bottom right, the current page's filled.
+    fn page_dots(&mut self, page: u8) -> Result<(), Error<D::Error>> {
+        for index in 0..2u8 {
+            let left = RIGHT - DOT as i32 - DOT_STEP * i32::from(1 - index);
+            let dot = Circle::new(Point::new(left, DOTS_TOP), DOT);
+            let style = if index == page {
+                PrimitiveStyle::with_fill(BinaryColor::On)
+            } else {
+                PrimitiveStyle::with_stroke(BinaryColor::On, 1)
+            };
+            dot.into_styled(style)
+                .draw(self.target)
+                .map_err(Error::Display)?;
+        }
+        // One box for both dots.
+        let width = DOT + DOT_STEP as u32;
+        self.drawn.add(Rectangle::new(
+            Point::new(RIGHT - width as i32, DOTS_TOP),
+            Size::new(width, DOT),
+        ));
         Ok(())
     }
 

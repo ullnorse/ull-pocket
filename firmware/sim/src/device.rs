@@ -11,8 +11,8 @@ use std::collections::VecDeque;
 
 use pocket_logic::config::LOW_BATTERY_MV;
 use pocket_logic::{
-    Battery, Button, Climate, Event, Next, Output, Pocket, Readings, SavedState, View, Wake,
-    WakeCause, WakeSources,
+    Battery, Button, Climate, Event, Next, Output, Pocket, Readings, Refresh, RefreshPlanner,
+    SavedState, View, Wake, WakeCause, WakeSources,
 };
 use pocket_ui::Frame;
 
@@ -104,6 +104,9 @@ pub struct Device {
     /// What the panel shows now.
     shown: Option<View>,
     refreshes: u32,
+    /// Kind of the last panel update.
+    last_refresh: Refresh,
+    planner: RefreshPlanner,
     wakes: u32,
     /// How the app waits while awake; sets the awake current.
     pub wait_mode: WaitMode,
@@ -124,6 +127,8 @@ impl Device {
             frame: Frame::new(),
             shown: None,
             refreshes: 0,
+            last_refresh: Refresh::Full,
+            planner: RefreshPlanner::new(),
             wakes: 0,
             wait_mode: WaitMode::LightSleep,
             ledger: Ledger::default(),
@@ -159,6 +164,10 @@ impl Device {
 
     pub fn refreshes(&self) -> u32 {
         self.refreshes
+    }
+
+    pub fn last_refresh(&self) -> Refresh {
+        self.last_refresh
     }
 
     pub fn wakes(&self) -> u32 {
@@ -324,6 +333,7 @@ impl Device {
             firmware: FIRMWARE,
         });
         self.pocket = Some(pocket);
+        self.planner = RefreshPlanner::new();
         self.power = Power::Awake { until_ms: None };
         self.apply(output);
     }
@@ -369,11 +379,17 @@ impl Device {
         if let Err(error) = pocket_ui::draw(&view, &mut self.frame) {
             self.note(format!("Draw failed: {error}"));
         }
+        let refresh = self.planner.plan(&view);
         self.refreshes += 1;
+        self.last_refresh = refresh;
         if !self.usb {
-            self.ledger.refreshes += power::refresh_uah(self.wait_mode);
+            self.ledger.refreshes += power::refresh_uah(self.wait_mode, refresh);
         }
-        self.note(format!("Panel refresh: {}", view_name(&view)));
+        let kind = match refresh {
+            Refresh::Full => "full",
+            Refresh::Partial => "partial",
+        };
+        self.note(format!("Panel {kind} update: {}", view_name(&view)));
         self.shown = Some(view);
     }
 
@@ -514,12 +530,27 @@ mod tests {
         assert_eq!(ledger.battery_ms, IDLE_TIMEOUT_MS + 60_000);
         assert!(ledger.boot > 0.0 && ledger.reads > 0.0 && ledger.awake > 0.0);
         // Main screen and blank: two refreshes.
-        assert!((ledger.refreshes - 2.0 * power::refresh_uah(d.wait_mode)).abs() < 1e-9);
+        assert!(
+            (ledger.refreshes - 2.0 * power::refresh_uah(d.wait_mode, Refresh::Full)).abs() < 1e-9
+        );
         let expected_sleep = power::uah(power::sleep_ua() / 1000.0, 60.0);
         assert!((ledger.sleep - expected_sleep).abs() < 1e-9);
         d.set_usb(true);
         d.advance(3_600_000);
         assert_eq!(d.ledger().battery_ms, ledger.battery_ms);
+    }
+
+    #[test]
+    fn page_switch_is_a_partial_update() {
+        let mut d = device();
+        assert_eq!(d.last_refresh(), Refresh::Full);
+        d.press(Button::Down);
+        assert_eq!(d.last_refresh(), Refresh::Partial);
+        d.advance(IDLE_TIMEOUT_MS);
+        assert_eq!(shown_name(&d), "blank");
+        assert_eq!(d.last_refresh(), Refresh::Full);
+        d.press(Button::Up);
+        assert_eq!(d.last_refresh(), Refresh::Full);
     }
 
     #[test]

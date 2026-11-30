@@ -2568,6 +2568,7 @@ version = "0.1.0"
 dependencies = [
  "embedded-graphics",
  "heapless",
+ "libm",
  "pocket-logic",
  "u8g2-fonts",
 ]
