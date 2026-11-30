@@ -7,6 +7,7 @@ Stage 1: the parts that need no hardware. The ESP32-C6 app crate comes after the
 | `logic/` (`pocket-logic`) | `no_std`, no dependencies. Wake cause + saved state + events in, actions out. |
 | `ui/` (`pocket-ui`) | `no_std`. Draws each screen into a 200x200 1-bit `Frame` (5000 bytes) with embedded-graphics 0.8 and u8g2-fonts. |
 | `render/` (`pocket-render`) | Host tool. Renders every sample screen to `renders/*.png`. |
+| `sim/` (`pocket-sim`) | Host tool. Runs the logic and screens in a window with simulated buttons, shake, USB, sensors, deep sleep and a fast-forward clock. |
 
 ## v1 behaviour
 
@@ -49,6 +50,17 @@ cargo fmt
 cargo clippy --all-targets -- -D warnings
 cargo build -p pocket-logic -p pocket-ui --target riscv32imac-unknown-none-elf   # no_std check for the C6
 ```
+
+## Simulator
+
+`cargo run -p pocket-sim --release` opens a window with the 200x200 panel at 2x. It runs the real `Pocket` and `draw` and plays the app's part: decodes `SavedState` from a fake RTC memory on each wake, carries out each `Output`, stores the state before deep sleep and keeps the last image on the panel while asleep.
+
+- Buttons UP, OK, DN, Shake and the USB box (keys: arrows, Enter, S, U). In deep sleep only the armed wake sources wake it; DN never does (IO9).
+- Sliders and fail boxes for each sensor; new values appear at the next read. Moving the battery below 3.4 V while asleep fires the gauge alert.
+- RTC clock at 1x to 600x, pause, and skips (+10 s to a whole cool-down). Reset keeps RTC time and memory; Power cut clears both.
+- The status pane shows the state, idle countdown, wake sources, temperature status and what RTC memory holds; the log lists every wake, read, refresh and sleep.
+
+Not simulated: sensor read time, panel refresh time and flashing, current draw, and the real MAX17048 charge model (the percentage is linear from 3.3 to 4.2 V).
 
 ## Renders
 
