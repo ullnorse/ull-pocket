@@ -2557,6 +2557,7 @@ name = "pocket-sim"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "png",
  "pocket-logic",
  "pocket-ui",
 ]

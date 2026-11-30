@@ -7,7 +7,7 @@ Stage 1: the parts that need no hardware. The ESP32-C6 app crate comes after the
 | `logic/` (`pocket-logic`) | `no_std`, no dependencies. Wake cause + saved state + events in, actions out. |
 | `ui/` (`pocket-ui`) | `no_std`. Draws each screen into a 200x200 1-bit `Frame` (5000 bytes) with embedded-graphics 0.8 and u8g2-fonts. |
 | `render/` (`pocket-render`) | Host tool. Renders every sample screen to `renders/*.png`. |
-| `sim/` (`pocket-sim`) | Host tool. Runs the logic and screens in a window with simulated buttons, shake, USB, sensors, deep sleep and a fast-forward clock. |
+| `sim/` (`pocket-sim`) | Host tool. Runs the logic and screens in a window with simulated buttons, shake, USB, sensors, deep sleep, a fast-forward clock and a battery-life estimate. |
 
 ## v1 behaviour
 
@@ -59,8 +59,21 @@ cargo build -p pocket-logic -p pocket-ui --target riscv32imac-unknown-none-elf  
 - Sliders and fail boxes for each sensor; new values appear at the next read. Moving the battery below 3.4 V while asleep fires the gauge alert.
 - RTC clock at 1x to 600x, pause, and skips (+10 s to a whole cool-down). Reset keeps RTC time and memory; Power cut clears both.
 - The status pane shows the state, idle countdown, wake sources, temperature status and what RTC memory holds; the log lists every wake, read, refresh and sleep.
+- A full panel update flickers for 2 s (GDEY0154D67 full update time), shortened by the speed-up.
+- Battery: charge used on battery, split into sleep, awake, boot, reads and refreshes, the average current once 10 min have run, and the life of the 1200 mAh cell for a number of looks per day. The awake current depends on how the app waits: CPU idle (28 mA) or light sleep (0.18 mA), ESP32-C6 datasheet Tables 5-10 and 5-11.
 
-Not simulated: sensor read time, panel refresh time and flashing, current draw, and the real MAX17048 charge model (the percentage is linear from 3.3 to 4.2 V).
+`cargo run -p pocket-sim --release -- --screenshot out.png` saves the window after one second and exits.
+
+### Battery model
+
+Typical datasheet currents at 25 °C, all in `sim/src/power.rs` with their sources. Deep sleep totals 19.95 µA: ESP32-C6 7, BQ24073 4.3 (no input), MAX17048 hibernate 4, RT9080 2, LIS2DW12 at 12.5 Hz 1, panel deep sleep 1, BMP580 deep standby 0.55, SHT40 0.1. One look (wake, read, draw, 30 s idle, blank):
+
+| Waiting in | Per look | 10 looks a day |
+|---|---|---|
+| CPU idle, 28 mA | 268 µAh | about 380 days |
+| Light sleep, 0.18 mA | 5.2 µAh | about 6 years: the sleep floor dominates |
+
+So the firmware should wait in light sleep (or with the CPU clock gated) and not spin through the 30 s idle time. Boot time (150 ms) and read time (12 ms) are estimates to measure on the board. Not modelled: LiPo self-discharge (a few % a month, which limits life long before 6 years), MAX17048 active periods, flash access, the LEDs, and the real ModelGauge percentage (the sim's is linear from 3.3 to 4.2 V).
 
 ## Renders
 

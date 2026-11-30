@@ -16,6 +16,8 @@ use pocket_logic::{
 };
 use pocket_ui::Frame;
 
+use crate::power::{self, Ledger, WaitMode};
+
 const FIRMWARE: &str = "0.1.0-sim";
 const LOG_LINES: usize = 200;
 
@@ -103,6 +105,9 @@ pub struct Device {
     shown: Option<View>,
     refreshes: u32,
     wakes: u32,
+    /// How the app waits while awake; sets the awake current.
+    pub wait_mode: WaitMode,
+    ledger: Ledger,
     log: VecDeque<LogLine>,
 }
 
@@ -120,6 +125,8 @@ impl Device {
             shown: None,
             refreshes: 0,
             wakes: 0,
+            wait_mode: WaitMode::LightSleep,
+            ledger: Ledger::default(),
             log: VecDeque::new(),
         };
         device.wake(WakeCause::Reset);
@@ -247,14 +254,40 @@ impl Device {
                 Power::Awake {
                     until_ms: Some(deadline),
                 } if deadline <= target => {
-                    self.rtc_ms = self.rtc_ms.max(deadline);
+                    self.pass_until(deadline);
                     self.send(Event::Timeout);
                 }
                 _ => break,
             }
         }
-        self.rtc_ms = self.rtc_ms.max(target);
+        self.pass_until(target);
         self.check_battery_alert();
+    }
+
+    /// Moves the RTC clock to `to_ms`, charging the battery for the time in
+    /// the current state.
+    fn pass_until(&mut self, to_ms: u64) {
+        let ms = to_ms.saturating_sub(self.rtc_ms);
+        if ms > 0 && !self.usb {
+            let s = ms as f64 / 1000.0;
+            match self.power {
+                Power::Asleep(_) => self.ledger.sleep += power::uah(power::sleep_ua() / 1000.0, s),
+                Power::Awake { .. } => {
+                    let ma = self.wait_mode.esp_ma() + power::others_ua() / 1000.0;
+                    self.ledger.awake += power::uah(ma, s);
+                }
+            }
+            self.ledger.battery_ms += ms;
+        }
+        self.rtc_ms = self.rtc_ms.max(to_ms);
+    }
+
+    pub fn ledger(&self) -> &Ledger {
+        &self.ledger
+    }
+
+    pub fn clear_ledger(&mut self) {
+        self.ledger = Ledger::default();
     }
 
     /// Call after the battery slider moves: the MAX17048 alert pin is a
@@ -272,6 +305,9 @@ impl Device {
         let decoded = SavedState::decode(&self.rtc_memory);
         let saved = decoded.unwrap_or_default();
         self.wakes += 1;
+        if !self.usb {
+            self.ledger.boot += power::uah(power::CPU_RUNNING_MA, power::BOOT_S);
+        }
         self.note(format!(
             "Wake: {cause:?}{}",
             if decoded.is_none() {
@@ -306,6 +342,9 @@ impl Device {
         let readings = output.read_sensors.then(|| self.inputs.readings());
         if output.read_sensors {
             self.note("Read sensors");
+            if !self.usb {
+                self.ledger.reads += power::uah(power::CPU_RUNNING_MA, power::READ_S);
+            }
         }
         if let Some(view) = output.show {
             self.draw(view);
@@ -331,6 +370,9 @@ impl Device {
             self.note(format!("Draw failed: {error}"));
         }
         self.refreshes += 1;
+        if !self.usb {
+            self.ledger.refreshes += power::refresh_uah(self.wait_mode);
+        }
         self.note(format!("Panel refresh: {}", view_name(&view)));
         self.shown = Some(view);
     }
@@ -462,6 +504,22 @@ mod tests {
         d.power_cut();
         assert_eq!(d.rtc_ms(), 0);
         assert_eq!(d.pocket().unwrap().temp_status(0), TempStatus::Reliable);
+    }
+
+    #[test]
+    fn ledger_counts_battery_time_only() {
+        let mut d = device();
+        d.advance(IDLE_TIMEOUT_MS + 60_000);
+        let ledger = *d.ledger();
+        assert_eq!(ledger.battery_ms, IDLE_TIMEOUT_MS + 60_000);
+        assert!(ledger.boot > 0.0 && ledger.reads > 0.0 && ledger.awake > 0.0);
+        // Main screen and blank: two refreshes.
+        assert!((ledger.refreshes - 2.0 * power::refresh_uah(d.wait_mode)).abs() < 1e-9);
+        let expected_sleep = power::uah(power::sleep_ua() / 1000.0, 60.0);
+        assert!((ledger.sleep - expected_sleep).abs() < 1e-9);
+        d.set_usb(true);
+        d.advance(3_600_000);
+        assert_eq!(d.ledger().battery_ms, ledger.battery_ms);
     }
 
     #[test]

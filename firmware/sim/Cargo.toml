@@ -12,5 +12,6 @@ workspace = true
 
 [dependencies]
 eframe.workspace = true
+png.workspace = true
 pocket-logic = { path = "../logic" }
 pocket-ui = { path = "../ui" }

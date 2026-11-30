@@ -2,14 +2,21 @@
 //! buttons, a shake, USB, fake sensors and a fast-forward clock.
 //!
 //! Run from `firmware/`: `cargo run -p pocket-sim --release`.
+//! `-- --screenshot out.png` saves the window after the first second and exits.
 
 mod device;
+mod power;
 
+use core::sync::atomic::{AtomicBool, Ordering};
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
+
+use power::{BATTERY_MAH, SLEEP_DRAINS, WaitMode};
 
 use device::{Device, Inputs, Power, describe, view_name};
 use eframe::egui;
-use pocket_logic::config::{COOL_DOWN_MS, LOW_BATTERY_MV};
+use pocket_logic::config::{COOL_DOWN_MS, IDLE_TIMEOUT_MS, LOW_BATTERY_MV};
 use pocket_logic::{Button, TempStatus};
 use pocket_ui::{HEIGHT, WIDTH};
 
@@ -23,13 +30,17 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("ull-pocket simulator")
-            .with_inner_size([960.0, 720.0]),
+            .with_inner_size([1000.0, 760.0]),
         ..Default::default()
     };
     eframe::run_native(
         "ull-pocket simulator",
         options,
-        Box::new(|_cc| Ok(Box::new(Sim::new()))),
+        Box::new(|_cc| {
+            let mut sim = Sim::new();
+            sim.screenshot = screenshot_arg();
+            Ok(Box::new(sim))
+        }),
     )
 }
 
@@ -40,9 +51,19 @@ struct Sim {
     last_tick: Instant,
     /// Leftover simulated time below one millisecond.
     carry_ms: f64,
-    texture: Option<egui::TextureHandle>,
-    /// Refresh count the texture was made for.
+    /// The panel image and its inverse, for the flashes of a full update.
+    textures: Option<[egui::TextureHandle; 2]>,
+    /// Refresh count the textures were made for.
     texture_refresh: u32,
+    /// When the last panel update started, in real time.
+    refresh_started: Instant,
+    /// For the battery-life estimate.
+    views_per_day: f64,
+    /// `--screenshot <path>`: save the window there, then close.
+    screenshot: Option<PathBuf>,
+    started: Instant,
+    shot_requested: bool,
+    shot_saved: Arc<AtomicBool>,
 }
 
 impl Sim {
@@ -53,8 +74,14 @@ impl Sim {
             paused: false,
             last_tick: Instant::now(),
             carry_ms: 0.0,
-            texture: None,
+            textures: None,
             texture_refresh: u32::MAX,
+            refresh_started: Instant::now(),
+            views_per_day: 10.0,
+            screenshot: None,
+            started: Instant::now(),
+            shot_requested: false,
+            shot_saved: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -71,29 +98,50 @@ impl Sim {
         self.device.advance(whole as u64);
     }
 
-    fn panel_texture(&mut self, ctx: &egui::Context) -> egui::TextureHandle {
+    /// The image to show now. A full update flickers for
+    /// `power::FULL_UPDATE_S` (shortened by the speed-up): this alternates
+    /// the new image and its inverse in six steps and ends on the image.
+    fn panel_texture(&mut self, ctx: &egui::Context) -> (egui::TextureHandle, bool) {
         let refreshes = self.device.refreshes();
-        if let Some(texture) = &self.texture
-            && self.texture_refresh == refreshes
-        {
-            return texture.clone();
-        }
-        let frame = self.device.frame();
-        let mut pixels = Vec::with_capacity((WIDTH * HEIGHT) as usize);
-        for y in 0..HEIGHT {
-            for x in 0..WIDTH {
-                pixels.push(if frame.is_black(x, y) { INK } else { PAPER });
+        if self.textures.is_none() || self.texture_refresh != refreshes {
+            let frame = self.device.frame();
+            let mut normal = Vec::with_capacity((WIDTH * HEIGHT) as usize);
+            let mut inverse = Vec::with_capacity((WIDTH * HEIGHT) as usize);
+            for y in 0..HEIGHT {
+                for x in 0..WIDTH {
+                    let black = frame.is_black(x, y);
+                    normal.push(if black { INK } else { PAPER });
+                    inverse.push(if black { PAPER } else { INK });
+                }
             }
+            let size = [WIDTH as usize, HEIGHT as usize];
+            let load = |name, pixels| {
+                let image = egui::ColorImage::new(size, pixels);
+                ctx.load_texture(name, image, egui::TextureOptions::NEAREST)
+            };
+            self.textures = Some([load("panel", normal), load("panel-inverse", inverse)]);
+            if self.texture_refresh != u32::MAX {
+                self.refresh_started = Instant::now();
+            }
+            self.texture_refresh = refreshes;
         }
-        let image = egui::ColorImage::new([WIDTH as usize, HEIGHT as usize], pixels);
-        let texture = ctx.load_texture("panel", image, egui::TextureOptions::NEAREST);
-        self.texture = Some(texture.clone());
-        self.texture_refresh = refreshes;
-        texture
+        let [normal, inverse] = self.textures.clone().expect("made above");
+        let duration = power::FULL_UPDATE_S / f64::from(self.speed);
+        let elapsed = self.refresh_started.elapsed().as_secs_f64();
+        if elapsed >= duration {
+            return (normal, false);
+        }
+        let step = (elapsed / duration * 6.0) as u32;
+        let image = if step.is_multiple_of(2) && step < 5 {
+            inverse
+        } else {
+            normal
+        };
+        (image, true)
     }
 
     fn device_ui(&mut self, ui: &mut egui::Ui) {
-        let texture = self.panel_texture(ui.ctx());
+        let (texture, busy) = self.panel_texture(ui.ctx());
         let size = egui::vec2(WIDTH as f32 * SCALE, HEIGHT as f32 * SCALE);
 
         egui::Frame::new()
@@ -103,6 +151,11 @@ impl Sim {
             .show(ui, |ui| {
                 ui.image((texture.id(), size));
             });
+        ui.label(if busy {
+            "Panel updating (BUSY high)"
+        } else {
+            "Panel idle"
+        });
 
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -241,6 +294,71 @@ impl Sim {
         ));
     }
 
+    fn power_ui(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Awake, the app waits in");
+            for mode in [WaitMode::LightSleep, WaitMode::CpuIdle] {
+                ui.selectable_value(&mut self.device.wait_mode, mode, mode.label());
+            }
+        });
+
+        let ledger = *self.device.ledger();
+        ui.horizontal(|ui| {
+            ui.label(format!(
+                "This run on battery ({}): {:.1} µAh",
+                clock(ledger.battery_ms),
+                ledger.total_uah()
+            ));
+            if ui.button("Clear").clicked() {
+                self.device.clear_ledger();
+            }
+        });
+        ui.label(format!(
+            "    sleep {:.1}, awake {:.1}, boot {:.1}, reads {:.2}, refreshes {:.1} µAh",
+            ledger.sleep, ledger.awake, ledger.boot, ledger.reads, ledger.refreshes
+        ));
+        if ledger.battery_ms < 10 * 60_000 {
+            ui.label("    average: run at least 10 min on battery (try 600x)");
+        } else if let Some(average) = ledger.average_ua() {
+            let days = BATTERY_MAH * 1000.0 / average / 24.0;
+            ui.label(format!(
+                "    average {average:.1} µA: a full cell lasts {} at this pattern",
+                duration_days(days)
+            ));
+        }
+
+        let idle_s = IDLE_TIMEOUT_MS as f64 / 1000.0;
+        let wait = self.device.wait_mode;
+        ui.horizontal(|ui| {
+            ui.label("Looks per day");
+            ui.add(egui::Slider::new(&mut self.views_per_day, 0.0..=200.0).logarithmic(true));
+        });
+        ui.label(format!(
+            "    one look (wake, read, draw, {idle_s:.0} s idle, blank): {:.1} µAh; \
+             sleep floor {:.2} µA; {:.0} mAh cell lasts {}",
+            power::per_view_uah(wait, idle_s),
+            power::sleep_ua(),
+            BATTERY_MAH,
+            duration_days(power::life_days(wait, idle_s, self.views_per_day))
+        ));
+        ui.collapsing("Sleep currents and sources", |ui| {
+            egui::Grid::new("drains").num_columns(3).show(ui, |ui| {
+                for drain in &SLEEP_DRAINS {
+                    ui.label(drain.part);
+                    ui.label(format!("{} µA", drain.ua));
+                    ui.label(drain.source);
+                    ui.end_row();
+                }
+            });
+            ui.label(
+                "Awake: ESP32-C6 Tables 5-10/5-11 (28 mA CPU idle, 0.18 mA light sleep, \
+                 38 mA running). Panel: 1.5 mA for 2 s per full update. Boot 150 ms and \
+                 sensor read 12 ms are estimates; measure them. LiPo self-discharge \
+                 (a few % a month) is not included and dominates once the floor is this low.",
+            );
+        });
+    }
+
     fn log_ui(&self, ui: &mut egui::Ui) {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -284,6 +402,60 @@ impl Sim {
     }
 }
 
+impl Sim {
+    fn take_screenshot(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.screenshot.clone() else {
+            return;
+        };
+        if self.shot_saved.load(Ordering::Acquire) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        if self.shot_requested || self.started.elapsed().as_secs_f32() < 1.0 {
+            return;
+        }
+        self.shot_requested = true;
+        let saved = Arc::clone(&self.shot_saved);
+        let ctx_after = ctx.clone();
+        let callback = egui::ScreenshotCallback::new(move |image| {
+            match save_png(&image, &path) {
+                Ok(()) => println!("{}", path.display()),
+                Err(error) => eprintln!("screenshot: {error}"),
+            }
+            saved.store(true, Ordering::Release);
+            ctx_after.request_repaint();
+        });
+        ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(callback));
+    }
+}
+
+fn screenshot_arg() -> Option<PathBuf> {
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--screenshot" {
+            return args.next().map(PathBuf::from);
+        }
+    }
+    None
+}
+
+fn save_png(
+    image: &egui::ColorImage,
+    path: &std::path::Path,
+) -> Result<(), Box<dyn core::error::Error>> {
+    let [width, height] = image.size;
+    let mut encoder = png::Encoder::new(
+        std::io::BufWriter::new(std::fs::File::create(path)?),
+        u32::try_from(width)?,
+        u32::try_from(height)?,
+    );
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let bytes: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_array()).collect();
+    encoder.write_header()?.write_image_data(&bytes)?;
+    Ok(())
+}
+
 impl eframe::App for Sim {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -298,6 +470,9 @@ impl eframe::App for Sim {
             .show(ui, |ui| {
                 ui.add_space(8.0);
                 self.device_ui(ui);
+                ui.separator();
+                ui.heading("Log");
+                self.log_ui(ui);
             });
         egui::CentralPanel::default().show(ui, |ui| {
             ui.heading("Device");
@@ -309,13 +484,14 @@ impl eframe::App for Sim {
             ui.heading("Sensors");
             self.sensors_ui(ui);
             ui.separator();
-            ui.heading("Log");
-            self.log_ui(ui);
+            ui.heading("Battery");
+            self.power_ui(ui);
         });
 
         if self.device.inputs.battery_mv != battery_before {
             self.device.check_battery_alert();
         }
+        self.take_screenshot(ctx);
         ctx.request_repaint_after(core::time::Duration::from_millis(50));
     }
 }
@@ -324,6 +500,15 @@ impl eframe::App for Sim {
 fn clock(ms: u64) -> String {
     let s = ms / 1000;
     format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+/// Days as "N days" or "N.N years".
+fn duration_days(days: f64) -> String {
+    if days >= 365.0 {
+        format!("{:.1} years", days / 365.0)
+    } else {
+        format!("{days:.0} days")
+    }
 }
 
 fn seconds(ms: u64) -> String {
