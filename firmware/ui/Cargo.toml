@@ -12,6 +12,5 @@ workspace = true
 [dependencies]
 embedded-graphics.workspace = true
 heapless.workspace = true
-libm.workspace = true
 pocket-logic = { path = "../logic" }
 u8g2-fonts.workspace = true

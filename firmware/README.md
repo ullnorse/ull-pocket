@@ -80,8 +80,8 @@ So the firmware should wait in light sleep (or with the CPU clock gated) and not
 
 `renders/*.png` are drawn at 3x: 600x600 pixels for the panel's true 200x200 (1.54", about 7 px per mm, so the PNG at 100 % is roughly 3x the real size). Screens:
 
-- Main: temperature, then a band that is either a warning in white on black (T/RH unreliable from USB heat or cool-down, or the SHT40 failed) or how the air feels from the dew point (dry below 2 °C, comfortable below 13 °C, sticky below 18 °C, oppressive above: the upper bands follow the US National Weather Service). Rows: humidity, pressure, dew point. Footer: battery glyph and %, "USB" while plugged in, and page dots.
-- Device info: battery % and volts; power (USB charging or full, or time on battery since the last unplug); sensors; wakes since power-on; wake cause; firmware version; page dots.
+- Main: the temperature; a black warning band under it only when T/RH is unreliable (USB heat, cool-down) or the SHT40 failed; humidity on the left and pressure on the right, without labels; a battery glyph filled to the charge. No dividers or page markers.
+- Device info: battery % and volts; power (USB charging or full, or time on battery since the last unplug); sensors; wakes since power-on; wake cause; firmware version.
 - Charge me and blank.
 
 Samples are in `ui/src/samples.rs`: normal, charging, cooling down, failed sensors, low battery, and extreme values (-20.5 and -45.0 °C, 125.0 °C, 0 and 100 % RH, 300, 1100 and 1250 hPa).
