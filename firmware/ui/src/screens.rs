@@ -34,11 +34,11 @@ pub(crate) const TITLE_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font
 /// "Charge me".
 pub(crate) const BIG_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_fub25_tr>();
 
-// Main screen, top to bottom: temperature, a warning band only when
+// Main screen, top to bottom: temperature, a warning line only when
 // needed, humidity left and pressure right, the battery glyph.
 const TEMP_TOP: i32 = 22;
 const UNIT_GAP: i32 = 4;
-const STATUS_BAR: Rectangle = Rectangle::new(Point::new(0, 84), Size::new(WIDTH, 22));
+const WARNING_CENTER: Point = Point::new(WIDTH as i32 / 2, 95);
 const VALUES_BASELINE: i32 = 150;
 const GLYPH: Rectangle = Rectangle::new(Point::new(LEFT, 182), Size::new(22, 11));
 const GLYPH_NUB: Rectangle = Rectangle::new(Point::new(LEFT + 22, 185), Size::new(2, 5));
@@ -154,8 +154,8 @@ where
 
     // Only a warning goes under the temperature.
     match (status_text(view.temp_status), readings.climate) {
-        (Some(status), _) => p.band(status.as_str())?,
-        (None, None) => p.band("T/RH sensor failed")?,
+        (Some(status), _) => p.warning(status.as_str())?,
+        (None, None) => p.warning("T/RH sensor failed")?,
         (None, Some(_)) => {}
     }
 
@@ -400,18 +400,15 @@ where
         Ok(())
     }
 
-    /// The full-width black band under the temperature, with white text.
-    fn band(&mut self, text: &str) -> Result<(), Error<D::Error>> {
-        self.fill(STATUS_BAR)?;
-        BOLD_FONT.render_aligned(
+    /// A plain line of text under the temperature, centred.
+    fn warning(&mut self, text: &str) -> Result<(), Error<D::Error>> {
+        self.text(
+            &LABEL_FONT,
             text,
-            STATUS_BAR.center(),
+            WARNING_CENTER,
             VerticalPosition::Center,
             HorizontalAlignment::Center,
-            FontColor::Transparent(BinaryColor::Off),
-            self.target,
-        )?;
-        Ok(())
+        )
     }
 
     /// Battery outline filled to the charge; empty when the gauge failed.

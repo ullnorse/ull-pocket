@@ -80,7 +80,7 @@ So the firmware should wait in light sleep (or with the CPU clock gated) and not
 
 `renders/*.png` are drawn at 3x: 600x600 pixels for the panel's true 200x200 (1.54", about 7 px per mm, so the PNG at 100 % is roughly 3x the real size). Screens:
 
-- Main: the temperature; a black warning band under it only when T/RH is unreliable (USB heat, cool-down) or the SHT40 failed; humidity on the left and pressure on the right, without labels; a battery glyph filled to the charge. No dividers or page markers.
+- Main: the temperature; a plain warning line under it only when T/RH is unreliable (USB heat, cool-down) or the SHT40 failed; humidity on the left and pressure on the right, without labels; a battery glyph filled to the charge. No dividers or page markers.
 - Device info: battery % and volts; power (USB charging or full, or time on battery since the last unplug); sensors; wakes since power-on; wake cause; firmware version.
 - Charge me and blank.
 
