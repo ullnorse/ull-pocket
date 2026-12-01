@@ -34,14 +34,14 @@ pub(crate) const TITLE_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font
 /// "Charge me".
 pub(crate) const BIG_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_fub25_tr>();
 
-// Main screen, top to bottom: temperature, a warning line only when
-// needed, humidity left and pressure right, the battery glyph.
+// Main screen, top to bottom: the battery glyph top right, temperature, a
+// warning line only when needed, humidity left and pressure right.
 const TEMP_TOP: i32 = 22;
 const UNIT_GAP: i32 = 4;
 const WARNING_CENTER: Point = Point::new(WIDTH as i32 / 2, 95);
 const VALUES_BASELINE: i32 = 150;
-const GLYPH: Rectangle = Rectangle::new(Point::new(LEFT, 182), Size::new(22, 11));
-const GLYPH_NUB: Rectangle = Rectangle::new(Point::new(LEFT + 22, 185), Size::new(2, 5));
+const GLYPH: Rectangle = Rectangle::new(Point::new(RIGHT - 24, 4), Size::new(22, 11));
+const GLYPH_NUB: Rectangle = Rectangle::new(Point::new(RIGHT - 2, 7), Size::new(2, 5));
 
 // Info screen.
 const INFO_TITLE_TOP: i32 = MARGIN;
@@ -155,7 +155,7 @@ where
     // Only a warning goes under the temperature.
     match (status_text(view.temp_status), readings.climate) {
         (Some(status), _) => p.warning(status.as_str())?,
-        (None, None) => p.warning("T/RH sensor failed")?,
+        (None, None) => p.warning("Temp sensor failed")?,
         (None, Some(_)) => {}
     }
 
@@ -253,12 +253,12 @@ pub(crate) fn status_text(status: TempStatus) -> Option<Text> {
     match status {
         TempStatus::Reliable => return None,
         TempStatus::Charging => {
-            let _ = write!(text, "T/RH unreliable: USB");
+            let _ = write!(text, "Warm from charging");
         }
         TempStatus::CoolingDown { minutes_left } => {
             let _ = write!(
                 text,
-                "T/RH unreliable: {} min",
+                "Cooling down, {} min",
                 minutes_left.min(MAX_MINUTES_SHOWN)
             );
         }
