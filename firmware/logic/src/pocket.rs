@@ -1,6 +1,6 @@
 //! The state machine for one wake.
 
-use crate::config::{COOL_DOWN_MS, IDLE_TIMEOUT_MS, LOW_BATTERY_MV};
+use crate::config::{COOL_DOWN_MS, IDLE_TIMEOUT_MS, LOW_BATTERY_MV, MIN_PLAUSIBLE_CELL_MV};
 use crate::types::Page;
 use crate::{
     Button, Event, InfoView, MainView, Next, Output, Readings, SavedState, TempStatus, View, Wake,
@@ -116,8 +116,15 @@ impl Pocket {
         }
     }
 
-    fn on_readings(&mut self, readings: Readings, now_ms: u64) -> Output {
+    fn on_readings(&mut self, mut readings: Readings, now_ms: u64) -> Output {
         self.reading_pending = false;
+        // A gauge that has not made its first conversion yet reads 0 V.
+        if readings
+            .battery
+            .is_some_and(|b| b.millivolts < MIN_PLAUSIBLE_CELL_MV)
+        {
+            readings.battery = None;
+        }
         self.readings = readings;
 
         if let Some(battery) = readings.battery

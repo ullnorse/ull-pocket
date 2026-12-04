@@ -1,4 +1,4 @@
-use crate::config::{COOL_DOWN_MS, IDLE_TIMEOUT_MS, LOW_BATTERY_MV};
+use crate::config::{COOL_DOWN_MS, IDLE_TIMEOUT_MS, LOW_BATTERY_MV, MIN_PLAUSIBLE_CELL_MV};
 use crate::*;
 
 const FW: &str = "0.1.0";
@@ -609,6 +609,26 @@ fn failed_gauge_never_triggers_charge_me() {
     };
     let out = pocket.handle(Event::Readings(readings), T0);
     assert!(is_main(shown(out)));
+}
+
+#[test]
+fn gauge_before_its_first_update_is_not_an_empty_cell() {
+    // MAX17048: VCELL reads 0 until ~1 s after the battery is inserted.
+    let (mut pocket, _) = wake(WakeCause::Reset);
+    let out = pocket.handle(Event::Readings(readings_with_battery(0)), T0);
+    let main = main_view(out);
+    assert_eq!(main.readings.battery, None);
+    assert!(matches!(out.next, Next::Wait { .. }));
+}
+
+#[test]
+fn lowest_plausible_cell_still_shows_charge_me() {
+    let (mut pocket, _) = wake(WakeCause::ButtonUp);
+    let out = pocket.handle(
+        Event::Readings(readings_with_battery(MIN_PLAUSIBLE_CELL_MV)),
+        T0,
+    );
+    assert_eq!(out.next, Next::Sleep(WakeSources::USB_ONLY));
 }
 
 #[test]
