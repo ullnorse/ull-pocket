@@ -59,7 +59,8 @@ Also:
 2. Check the part rotations in the fab's preview against `mfg/rotation-check.md`, and D1/D5/D6 against `docs/3d-models.md` (lens toward the board edge, cathode on pad 1).
 3. Buy separately: the e-paper panel (GDEY0154D67), a 103040 LiPo with a protection board and 1.25 mm plug (check that it mates with J2 and its polarity: pin 2 = +), and a 3 mm thermal gap pad for TH1 (see `docs/mechanical.md`).
 4. Separate boards from the rails by cutting the tabs, not bending: U1's pads and the VBAT track are about 1 mm from the edge.
-5. Before first USB plug-in, check the cell's polarity. Q2 blocks a reversed cell on battery, but with USB in the charger slowly drains it through Q2.
+5. Use a compliant 5 V USB source only: EN1 (abs max 7 V) and R21 limit VBUS to about 13 V.
+6. Before first USB plug-in, check the cell's polarity. Q2 blocks a reversed cell on battery, but with USB in the charger slowly drains it through Q2.
 
 ## Programming
 
@@ -76,8 +77,9 @@ Firmware rules:
 
 First-board power-up:
 1. Power up without the panel. Check +3V3 at TP5.
-2. Unpower the board, plug the panel in, and check continuity from GND (TP3) to the panel's VSS finger, the 17th from the pin-1 end. It must beep: a reversed tail would put about 20 V on the wrong panel pins.
-3. Only then power up with the panel.
+2. Unpower the board, plug the panel in, and check continuity from +3V3 (TP5) to the panel's VCI finger, the 16th from the pin-1 end. It must beep. Reversed, finger 16 lands on J3 pad 9 (EPD_BUSY, no pull-up) and reads open; finger 15 (VDDIO) lands on pad 10 (EPD_RST_N, 100k to +3V3), which is not a beep either. A GND check alone cannot tell the orientations apart: finger 17 (VSS) lands on pad 8 (BS1, tied to GND) when reversed, so it beeps both ways.
+3. Also check continuity from GND (TP3) to the VSS finger, the 17th from the pin-1 end. It must beep; a tail with its contacts facing away reads open.
+4. Only then power up with the panel. A reversed tail would put about 20 V on the wrong panel pins.
 
 First-board charge test: compare TH1 with a thermocouple on the cell during a full charge. Board heat could still reach TH1's 47 C limit in a very warm room and pause charging (estimated, not measured). CHG flashing at 2 Hz means a timer fault; replug USB to clear it.
 
